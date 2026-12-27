@@ -1,0 +1,14 @@
+# Ignorar los datos originales de la API
+data/raw/
+
+# Excluir las credenciales y variables de entorno
+.env
+.streamlit/secrets.toml
+
+# Ignorar los entornos virtuales
+venv/
+.venv/
+
+# Excluir los archivos temporales de Python y Jupyter
+__pycache__/
+.ipynb_checkpoints/
