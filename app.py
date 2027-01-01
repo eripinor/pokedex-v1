@@ -13,21 +13,16 @@ def cargar_datos():
     con = sqlite3.connect("data/pokemon.db")
     pokemon = pd.read_sql("SELECT * FROM pokemon ORDER BY id", con)
     evoluciones = pd.read_sql("""
-        SELECT a.nombre AS anterior, b.nombre AS evolucion,
-               a.generacion, a.tipo_1 AS tipo, b.total - a.total AS cambio
+        SELECT a.id AS numero, a.nombre AS anterior, b.nombre AS evolucion,
+               a.generacion, b.total - a.total AS cambio
         FROM pokemon a JOIN pokemon b ON a.id = b.evoluciona_de
         ORDER BY a.nombre, b.nombre
     """, con)
-    mejora = pd.read_sql("""
-        SELECT a.tipo_1 AS tipo, ROUND(AVG(b.total - a.total), 2) AS media
-        FROM pokemon a JOIN pokemon b ON a.id = b.evoluciona_de
-        GROUP BY a.tipo_1 ORDER BY media DESC
-    """, con)
     con.close()
-    return pokemon, evoluciones, mejora
+    return pokemon, evoluciones
 
 
-pokemon, evoluciones, mejora = cargar_datos()
+pokemon, evoluciones = cargar_datos()
 nombres = pokemon["nombre"].tolist()
 fichas = pokemon.set_index("nombre", drop=False)
 # Contar los dos tipos. Por ejemplo, incluir a Bulbasaur en Planta y en Veneno
@@ -641,24 +636,69 @@ with por_gen:
 with evolucion:
     a, b = st.columns(2)
     grupos = a.multiselect("Generaciones de origen", generaciones, placeholder="Todas")
-    sentido = b.selectbox("Cambio del total", ["Todos", "Aumenta", "Se mantiene", "Disminuye"])
+    sentido = b.selectbox(
+        "Variación de las estadísticas al evolucionar",
+        ["Todas las evoluciones", "Gana puntos", "Mantiene los mismos puntos", "Pierde puntos"],
+        help="Se compara la suma de las seis estadísticas base antes y después de evolucionar."
+    )
     ev = evoluciones[evoluciones["generacion"].isin(grupos or generaciones)]
-    if sentido == "Aumenta":
+    if sentido == "Gana puntos":
         ev = ev[ev["cambio"] > 0]
-    if sentido == "Se mantiene":
+    elif sentido == "Mantiene los mismos puntos":
         ev = ev[ev["cambio"] == 0]
-    if sentido == "Disminuye":
+    elif sentido == "Pierde puntos":
         ev = ev[ev["cambio"] < 0]
-    st.caption(f"De las {len(ev)} evoluciones seleccionadas, {(ev['cambio'] > 0).sum()} aumentan el total.")
+
     if ev.empty:
-        st.info("No hay evoluciones con esta selección.")
+        st.info("No hay evoluciones con estos filtros. Prueba otra generación o elige todas las evoluciones.")
     else:
-        a, b = st.columns(2)
-        antes = a.selectbox("Pokémon de origen", ev["anterior"].unique())
-        despues = b.selectbox("Evoluciona a", ev.loc[ev["anterior"] == antes, "evolucion"])
+        # Contar cada evolución una vez, aunque el mismo Pokémon tenga varias opciones
+        if sentido == "Todas las evoluciones" and evolucion.open:
+            suben = (ev["cambio"] > 0).sum()
+            iguales = (ev["cambio"] == 0).sum()
+            bajan = (ev["cambio"] < 0).sum()
+            titulo = f"En {suben} de {len(ev)} evoluciones aumenta la suma de las seis estadísticas base"
+            distribucion = st.expander(titulo, on_change="rerun")
+            if distribucion.open:
+                with distribucion:
+                    recuento = pd.Series([suben, iguales, bajan],
+                                         index=["Gana puntos", "Mantiene los puntos", "Pierde puntos"])
+                    barras(recuento)
+        elif evolucion.open:
+            st.caption("El filtro compara la suma de las seis estadísticas base antes y después de evolucionar.")
+
+        # Ordenar los Pokémon de origen por nombre o por su número real en la Pokédex
+        a, b, c = st.columns([1.1, 1.5, 1.5])
+        modo = a.selectbox("Buscar por", ["Nombre", "Número de Pokédex"])
+        origenes = ev.drop_duplicates("numero")
+        if modo == "Número de Pokédex":
+            origenes = origenes.sort_values("numero")
+
+        def mostrar_origen(nombre):
+            if modo == "Número de Pokédex":
+                return f"#{fichas.loc[nombre, 'id']:04d} · {nombre}"
+            return nombre
+
+        # Conservar la selección al cambiar de modo si sigue cumpliendo los filtros
+        opciones_origen = origenes["anterior"].tolist()
+        clave = "origen_" + modo
+        if st.session_state.get(clave) not in opciones_origen:
+            previo = st.session_state.get("ultimo_origen")
+            st.session_state[clave] = previo if previo in opciones_origen else opciones_origen[0]
+        antes = b.selectbox("Pokémon de origen", opciones_origen, key=clave,
+                            format_func=mostrar_origen, filter_mode="contains")
+        st.session_state["ultimo_origen"] = antes
+        destinos = ev.loc[ev["anterior"] == antes, "evolucion"].tolist()
+        despues = c.selectbox("Evoluciona a", destinos)
         if evolucion.open:
             cambio = fichas.loc[despues, "total"] - fichas.loc[antes, "total"]
-            st.subheader(f"{antes} → {despues} · {cambio:+d} puntos")
+            if cambio > 0:
+                resultado = f"Gana {cambio} puntos"
+            elif cambio < 0:
+                resultado = f"Pierde {abs(cambio)} puntos"
+            else:
+                resultado = f"Mantiene sus {fichas.loc[antes, 'total']} puntos"
+            st.subheader(f"{antes} → {despues} · {resultado}")
             izq, centro, der = st.columns([1, 2, 1])
             with izq:
                 tarjeta(antes, "cartaAntes")
@@ -668,29 +708,11 @@ with evolucion:
                 ganancias = fichas.loc[despues, stats] - fichas.loc[antes, stats]
                 ganancias.index = etiquetas
                 st.bar_chart(ganancias.astype(int), horizontal=True, sort=False, color=menta)
-            st.write("**Cambio del total por generación de origen**")
+            st.write("**Variación de puntos al evolucionar por generación de origen**")
             resumen = ev.groupby("generacion")["cambio"].agg(["size", "mean", "min", "max"])
             resumen.index.name = "Generación"
-            resumen.columns = ["Cantidad", "Media", "Mínimo", "Máximo"]
+            resumen.columns = ["Evoluciones", "Media (puntos)", "Mínimo (puntos)", "Máximo (puntos)"]
             st.dataframe(resumen.round(2))
-
-            # Comparar los tipos de origen con los mismos filtros de la pestaña
-            if len(ev) == len(evoluciones):
-                # Conservar el resultado de SQLite del cuaderno completo
-                medias = mejora.set_index("tipo")["media"]
-            else:
-                medias = ev.groupby("tipo")["cambio"].mean().sort_values(ascending=False)
-            mayor = medias.max()
-            lideres = " y ".join(medias[medias == mayor].index)
-            puntos = f"{abs(mayor):.2f}".rstrip("0").rstrip(".").replace(".", ",")
-            if mayor > 0:
-                st.subheader(f"Mayor aumento medio · {lideres} (+{puntos} puntos)")
-            elif mayor < 0:
-                st.subheader(f"El total de tipo {lideres} baja {puntos} puntos de media")
-            else:
-                st.subheader(f"El total se mantiene en las evoluciones de tipo {lideres}")
-            st.caption("Cambio medio de puntos según el tipo principal del Pokémon de origen.")
-            barras(medias.round(2))
 
 
 # 8. Consultar las debilidades del equipo
